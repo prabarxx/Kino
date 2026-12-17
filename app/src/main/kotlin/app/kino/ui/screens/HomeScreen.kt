@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -117,6 +119,8 @@ fun HomeScreen(
 
     var homeScope by remember { mutableStateOf(HomeCache.homeScope) }
     var trendingList by remember { mutableStateOf(HomeCache.trendingList) }
+    var recentHdMovies by remember { mutableStateOf(HomeCache.recentHdMovies) }
+    var trendingTvList by remember { mutableStateOf(HomeCache.trendingTvList) }
     var popularList by remember { mutableStateOf(HomeCache.popularList) }
     var popularPage by remember { mutableIntStateOf(HomeCache.popularPage) }
     var hasMorePopular by remember { mutableStateOf(HomeCache.hasMorePopular) }
@@ -174,14 +178,28 @@ fun HomeScreen(
         missingApiKey = false
 
         val trendingDef = scope.async { tmdbClient.fetchTrending(1, targetScope) }
+        val recentHdDef = scope.async { tmdbClient.fetchRecentHdMovies(1) }
+        val trendingTvDef = scope.async { tmdbClient.fetchTrendingTv(1) }
         val popularDef = scope.async { tmdbClient.fetchPopular(1, targetScope) }
         val trendingRes = trendingDef.await()
+        val recentHdRes = recentHdDef.await()
+        val trendingTvRes = trendingTvDef.await()
         val popularRes = popularDef.await()
 
         trendingRes.onSuccess { list ->
             val top = list.take(10)
             trendingList = top
             HomeCache.trendingList = top
+        }
+        recentHdRes.onSuccess { list ->
+            val top = list.take(14)
+            recentHdMovies = top
+            HomeCache.recentHdMovies = top
+        }
+        trendingTvRes.onSuccess { list ->
+            val top = list.take(14)
+            trendingTvList = top
+            HomeCache.trendingTvList = top
         }
         popularRes.onSuccess { list ->
             popularList = list
@@ -773,6 +791,7 @@ fun HomeScreen(
                         TrendingCarousel(
                             trendingList = trendingList,
                             onMediaClick = onMediaClick,
+                            title = "Tendencias en HD",
                             contentPadding = PaddingValues(horizontal = 4.dp),
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
@@ -785,6 +804,28 @@ fun HomeScreen(
                             items = watchHistory.take(12),
                             onResume = onResumeProgress,
                             onRemove = ::removeFromHistory,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                }
+
+                if (homeScope != CatalogScope.TV && recentHdMovies.isNotEmpty()) {
+                    item(key = "recent_hd_movies", span = { GridItemSpan(maxLineSpan) }) {
+                        HomePosterRow(
+                            title = "Estrenos recientes en HD",
+                            items = recentHdMovies,
+                            onMediaClick = onMediaClick,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
+                }
+
+                if (homeScope != CatalogScope.MOVIE && trendingTvList.isNotEmpty()) {
+                    item(key = "trending_tv_row", span = { GridItemSpan(maxLineSpan) }) {
+                        HomePosterRow(
+                            title = "Series en Tendencia",
+                            items = trendingTvList,
+                            onMediaClick = onMediaClick,
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                     }
@@ -859,6 +900,35 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomePosterRow(
+    title: String,
+    items: List<MediaItem>,
+    onMediaClick: (MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            lazyRowItems(items, key = { "${title}_${it.mediaKey}" }) { item ->
+                MediaPosterCard(
+                    media = item,
+                    onClick = { onMediaClick(item) },
+                    modifier = Modifier.width(116.dp),
+                )
             }
         }
     }

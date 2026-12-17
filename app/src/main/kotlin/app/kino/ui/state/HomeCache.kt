@@ -10,6 +10,8 @@ object HomeCache {
     var homeScope: CatalogScope = CatalogScope.ALL
 
     var trendingList: List<MediaItem> = emptyList()
+    var recentHdMovies: List<MediaItem> = emptyList()
+    var trendingTvList: List<MediaItem> = emptyList()
     var popularList: List<MediaItem> = emptyList()
     var popularPage: Int = 1
     var hasMorePopular: Boolean = true
@@ -31,6 +33,8 @@ object HomeCache {
     fun invalidateCatalog() {
         isLoaded = false
         trendingList = emptyList()
+        recentHdMovies = emptyList()
+        trendingTvList = emptyList()
         popularList = emptyList()
         popularPage = 1
         hasMorePopular = true

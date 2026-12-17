@@ -40,44 +40,106 @@ class TmdbClient(
     suspend fun fetchTrending(page: Int = 1, scope: CatalogScope = CatalogScope.ALL): Result<List<MediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val path = when (scope) {
-                    CatalogScope.ALL -> "trending/all/week"
-                    CatalogScope.MOVIE -> "trending/movie/week"
-                    CatalogScope.TV -> "trending/tv/week"
+                when (scope) {
+                    CatalogScope.MOVIE -> fetchRecentHdMovies(page).getOrThrow().take(10)
+                    CatalogScope.TV -> fetchTrendingTv(page).getOrThrow().take(10)
+                    CatalogScope.ALL -> coroutineScope {
+                        val hdMoviesDef = async { fetchRecentHdMovies(1).getOrDefault(emptyList()) }
+                        val tvDef = async { fetchTrendingTv(1).getOrDefault(emptyList()) }
+                        interleave(hdMoviesDef.await().take(7), tvDef.await().take(5)).take(10)
+                    }
                 }
-                val json = getJson(path, mapOf("page" to page.toString()))
-                parseMediaList(json.optJSONArray("results"), defaultType = when (scope) {
-                    CatalogScope.MOVIE -> MediaType.MOVIE
-                    CatalogScope.TV -> MediaType.TV
-                    CatalogScope.ALL -> null
-                })
+            }
+        }
+
+    /**
+     * Estrenos recientes ya disponibles en formato Digital/VOD o Blu-ray (evita películas aún solo en cines
+     * y títulos regionales sin doblaje latino).
+     */
+    suspend fun fetchRecentHdMovies(page: Int = 1): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val today = todayIso()
+                val yearAgo = daysAgoIso(365)
+                val json = getJson(
+                    "discover/movie",
+                    mapOf(
+                        "page" to page.toString(),
+                        "sort_by" to "popularity.desc",
+                        "include_adult" to "false",
+                        "with_original_language" to CURATED_MOVIE_LANGS,
+                        "with_release_type" to "4|5",
+                        "release_date.lte" to today,
+                        "primary_release_date.gte" to yearAgo,
+                        "primary_release_date.lte" to today,
+                        "vote_count.gte" to "80",
+                        "vote_average.gte" to "5.5",
+                    ),
+                )
+                parseMediaList(json.optJSONArray("results"), MediaType.MOVIE)
+            }
+        }
+
+    /**
+     * Series en tendencia de la semana filtradas (sin noticias, realities, talk shows ni telenovelas diarias).
+     */
+    suspend fun fetchTrendingTv(page: Int = 1): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val json = getJson("trending/tv/week", mapOf("page" to page.toString()))
+                parseMediaList(
+                    json.optJSONArray("results"),
+                    defaultType = MediaType.TV,
+                    allowedOriginalLanguages = CURATED_TV_LANG_SET,
+                    excludedGenreIds = BANNED_TV_GENRES,
+                    minVoteCount = 30,
+                )
             }
         }
 
     suspend fun fetchPopular(page: Int = 1, scope: CatalogScope = CatalogScope.ALL): Result<List<MediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val today = todayIso()
                 when (scope) {
                     CatalogScope.MOVIE -> {
-                        val json = getJson("movie/popular", mapOf("page" to page.toString()))
+                        val json = getJson(
+                            "discover/movie",
+                            mapOf(
+                                "page" to page.toString(),
+                                "sort_by" to "popularity.desc",
+                                "include_adult" to "false",
+                                "with_original_language" to CURATED_MOVIE_LANGS,
+                                "with_release_type" to "4|5",
+                                "release_date.lte" to today,
+                                "primary_release_date.gte" to "2015-01-01",
+                                "vote_count.gte" to "250",
+                                "vote_average.gte" to "6.2",
+                            ),
+                        )
                         parseMediaList(json.optJSONArray("results"), MediaType.MOVIE)
                     }
                     CatalogScope.TV -> {
-                        val json = getJson("tv/popular", mapOf("page" to page.toString()))
+                        val json = getJson(
+                            "discover/tv",
+                            mapOf(
+                                "page" to page.toString(),
+                                "sort_by" to "popularity.desc",
+                                "include_adult" to "false",
+                                "with_original_language" to CURATED_TV_LANGS,
+                                "without_genres" to "10762,10763,10764,10766,10767,16",
+                                "first_air_date.gte" to "2012-01-01",
+                                "first_air_date.lte" to today,
+                                "vote_count.gte" to "300",
+                                "vote_average.gte" to "7.0",
+                            ),
+                        )
                         parseMediaList(json.optJSONArray("results"), MediaType.TV)
                     }
                     CatalogScope.ALL -> coroutineScope {
-                        val moviesDef = async {
-                            getJson("movie/popular", mapOf("page" to page.toString()))
-                                .let { parseMediaList(it.optJSONArray("results"), MediaType.MOVIE) }
-                        }
-                        val tvDef = async {
-                            getJson("tv/popular", mapOf("page" to page.toString()))
-                                .let { parseMediaList(it.optJSONArray("results"), MediaType.TV) }
-                        }
-                        val movies = moviesDef.await()
-                        val shows = tvDef.await()
-                        interleave(movies, shows)
+                        val moviesDef = async { fetchPopular(page, CatalogScope.MOVIE).getOrDefault(emptyList()) }
+                        val tvDef = async { fetchPopular(page, CatalogScope.TV).getOrDefault(emptyList()) }
+                        interleave(moviesDef.await(), tvDef.await())
                     }
                 }
             }
@@ -125,24 +187,29 @@ class TmdbClient(
                     SortOption.RECENT -> filteredByGenre.sortedByDescending { it.year ?: 0 }
                 }
             } else {
+                val today = todayIso()
                 val baseParams = mutableMapOf(
                     "page" to page.toString(),
                     "include_adult" to "false",
+                    "vote_count.gte" to if (sort == SortOption.TOP_RATED) "350" else "100",
                 )
-                if (sort == SortOption.TOP_RATED) {
-                    baseParams["vote_count.gte"] = "250"
-                }
 
                 when (scope) {
                     CatalogScope.MOVIE -> {
                         val params = baseParams.toMutableMap()
                         params["sort_by"] = sort.movieParam
+                        params["with_original_language"] = CURATED_MOVIE_LANGS
+                        params["with_release_type"] = "4|5"
+                        params["release_date.lte"] = today
                         genre?.movieGenreId?.let { params["with_genres"] = it.toString() }
                         parseMediaList(getJson("discover/movie", params).optJSONArray("results"), MediaType.MOVIE)
                     }
                     CatalogScope.TV -> {
                         val params = baseParams.toMutableMap()
                         params["sort_by"] = sort.tvParam
+                        params["with_original_language"] = CURATED_TV_LANGS
+                        params["without_genres"] = "10762,10763,10764,10766,10767"
+                        params["first_air_date.lte"] = today
                         genre?.tvGenreId?.let { params["with_genres"] = it.toString() }
                         parseMediaList(getJson("discover/tv", params).optJSONArray("results"), MediaType.TV)
                     }
@@ -154,6 +221,9 @@ class TmdbClient(
                             async {
                                 val params = baseParams.toMutableMap()
                                 params["sort_by"] = sort.movieParam
+                                params["with_original_language"] = CURATED_MOVIE_LANGS
+                                params["with_release_type"] = "4|5"
+                                params["release_date.lte"] = today
                                 genre?.movieGenreId?.let { params["with_genres"] = it.toString() }
                                 parseMediaList(getJson("discover/movie", params).optJSONArray("results"), MediaType.MOVIE)
                             }
@@ -163,6 +233,9 @@ class TmdbClient(
                             async {
                                 val params = baseParams.toMutableMap()
                                 params["sort_by"] = sort.tvParam
+                                params["with_original_language"] = CURATED_TV_LANGS
+                                params["without_genres"] = "10762,10763,10764,10766,10767"
+                                params["first_air_date.lte"] = today
                                 genre?.tvGenreId?.let { params["with_genres"] = it.toString() }
                                 parseMediaList(getJson("discover/tv", params).optJSONArray("results"), MediaType.TV)
                             }
@@ -347,7 +420,13 @@ class TmdbClient(
         }
     }
 
-    private fun parseMediaList(array: JSONArray?, defaultType: MediaType?): List<MediaItem> {
+    private fun parseMediaList(
+        array: JSONArray?,
+        defaultType: MediaType?,
+        allowedOriginalLanguages: Set<String>? = null,
+        excludedGenreIds: Set<Int>? = null,
+        minVoteCount: Int = 0,
+    ): List<MediaItem> {
         if (array == null) return emptyList()
         return buildList {
             for (i in 0 until array.length()) {
@@ -360,6 +439,12 @@ class TmdbClient(
                 }
                 val id = obj.optInt("id", 0)
                 if (id <= 0) continue
+
+                if (allowedOriginalLanguages != null) {
+                    val origLang = obj.optString("original_language").lowercase()
+                    if (origLang !in allowedOriginalLanguages) continue
+                }
+                if (minVoteCount > 0 && obj.optInt("vote_count", 0) < minVoteCount) continue
 
                 val poster = imageUrl(obj.optString("poster_path"), "w500")
                 val backdrop = imageUrl(obj.optString("backdrop_path"), "w1280")
@@ -388,6 +473,7 @@ class TmdbClient(
                         for (g in 0 until gArr.length()) add(gArr.optInt(g))
                     }
                 }
+                if (excludedGenreIds != null && genreIds.any { it in excludedGenreIds }) continue
                 add(
                     MediaItem(
                         id = id,
@@ -468,10 +554,37 @@ class TmdbClient(
         return out
     }
 
+    private fun todayIso(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH),
+        )
+    }
+
+    private fun daysAgoIso(days: Int): String {
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -days)
+        return String.format(
+            java.util.Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH),
+        )
+    }
+
     companion object {
         private const val BASE_URL = "https://api.themoviedb.org/3"
         private const val IMAGE_BASE = "https://image.tmdb.org/t/p"
         private const val LANGUAGE = "es-MX"
+        private const val CURATED_MOVIE_LANGS = "en|es|ko|ja|fr"
+        private const val CURATED_TV_LANGS = "en|es|ko|ja"
+        private val CURATED_TV_LANG_SET = setOf("en", "es", "ko", "ja")
+        private val BANNED_TV_GENRES = setOf(10762, 10763, 10764, 10766, 10767)
 
         fun imageUrl(path: String?, size: String = "w500"): String? {
             val clean = path?.trim().orEmpty()
