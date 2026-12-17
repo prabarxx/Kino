@@ -1,6 +1,12 @@
+<div align="center">
+
+<img src=".github/assets/logo.png" alt="Kino Logo" width="120" height="120" />
+
 # Kino
 
 **Cliente nativo de películas y series para Android en Español Latino con diseño Material 3 AMOLED estilo Yokan y reproducción web directa.**
+
+</div>
 
 ## Características
 
