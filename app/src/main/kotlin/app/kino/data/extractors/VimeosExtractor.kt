@@ -25,7 +25,12 @@ class VimeosExtractor(
 
     override suspend fun extract(candidate: EmbedCandidate): ResolvedStream? = withContext(Dispatchers.IO) {
         runCatching {
-            val embedUrl = candidate.embedUrl
+            // Eliminar query ?cf=... si viene de videoapp.zip para asegurar respuesta estándar con XVSPlaybackGuard
+            val embedUrl = if (candidate.embedUrl.contains("?cf=", ignoreCase = true)) {
+                candidate.embedUrl.substringBefore('?')
+            } else {
+                candidate.embedUrl
+            }
             val origin = ExtractorUtils.originOf(embedUrl)
 
             val firstReq = Request.Builder()

@@ -75,10 +75,7 @@ class HackstoreProvider(
 
     private fun searchMediaPage(query: MediaQuery): String? {
         val expectedSegment = if (query.mediaType == MediaType.MOVIE) "/peliculas/" else "/series/"
-        val searchTerms = listOf(query.titleEs, query.originalTitle)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinctBy { ProviderMatching.normalizeTitle(it) }
+        val searchTerms = ProviderMatching.buildSearchTerms(query)
 
         var bestUrl: String? = null
         var bestScore = 0
@@ -118,7 +115,7 @@ class HackstoreProvider(
             if (bestScore >= 120) break
         }
 
-        return if (bestScore >= 50) bestUrl else null
+        return if (bestScore >= 65) bestUrl else null
     }
 
     private fun extractLatinoEmbeds(html: String, pageUrl: String): List<EmbedCandidate> {

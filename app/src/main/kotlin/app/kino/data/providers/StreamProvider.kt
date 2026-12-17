@@ -16,8 +16,21 @@ object ProviderMatching {
     private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
+    fun decodeHtmlEntities(raw: String): String {
+        return raw
+            .replace("&amp;", "&")
+            .replace("&#038;", "&")
+            .replace("&#38;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#8217;", "'")
+            .replace("&#8211;", "-")
+            .replace("&#8212;", "-")
+    }
+
     fun normalizeTitle(raw: String): String {
-        val noYear = raw.replace(YEAR_SUFFIX_REGEX, "")
+        val decoded = decodeHtmlEntities(raw)
+        val noYear = decoded.replace(YEAR_SUFFIX_REGEX, "")
         val decomposed = Normalizer.normalize(noYear, Normalizer.Form.NFD)
         return decomposed
             .replace(DIACRITICS_REGEX, "")
@@ -26,6 +39,35 @@ object ProviderMatching {
             .replace(NON_ALNUM_REGEX, " ")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
+    }
+
+    /**
+     * Genera términos de búsqueda progresivos (título completo ES/EN, prefijo antes de ':' y palabra clave)
+     * para encontrar títulos híbridos (ej. "Dune: Parte dos") o con entidades HTML ("Deadpool &amp; Wolverine").
+     */
+    fun buildSearchTerms(query: MediaQuery): List<String> {
+        val raw = mutableListOf<String>()
+        val es = query.titleEs.trim()
+        val orig = query.originalTitle.trim()
+
+        if (es.isNotBlank()) raw.add(es)
+        if (orig.isNotBlank()) raw.add(orig)
+
+        // Prefijos antes de ':' o ' - ' (ej. "Duna: Parte dos" -> "Duna", "Dune: Part Two" -> "Dune")
+        for (title in listOf(es, orig)) {
+            val prefix = title.substringBefore(':').substringBefore(" - ").trim()
+            if (prefix.length >= 3 && prefix != title) raw.add(prefix)
+        }
+
+        // Primera palabra distintiva si contiene '&' o ' y ' (ej. "Deadpool & Wolverine" -> "Deadpool")
+        for (title in listOf(orig, es)) {
+            if (title.contains('&') || title.contains(" y ", ignoreCase = true)) {
+                val head = title.split(Regex("""\s+(?:&|y|and)\s+""", RegexOption.IGNORE_CASE)).firstOrNull()?.trim()
+                if (!head.isNullOrBlank() && head.length >= 3) raw.add(head)
+            }
+        }
+
+        return raw.distinctBy { normalizeTitle(it) }.take(5)
     }
 
     fun extractYear(titleOrDate: String?): Int? {
@@ -74,18 +116,61 @@ object ProviderMatching {
             }
         }
 
-        if (titleScore < 35) return 0
+        // Coincidencia híbrida ES+EN (ej. "Dune: Parte dos" vs titleEs="Duna: Parte dos" + orig="Dune: Part Two")
+        if (titleScore < 80 && normEs.isNotBlank() && normOrig.isNotBlank() && candNorm.isNotBlank()) {
+            val combinedTargetTokens = (normEs.split(" ") + normOrig.split(" ")).filter { it.length > 1 }.toSet()
+            val candTokens = candNorm.split(" ").filter { it.length > 1 }.toSet()
+            if (candTokens.isNotEmpty() && combinedTargetTokens.isNotEmpty()) {
+                val matched = candTokens.count { it in combinedTargetTokens }.toDouble()
+                val ratio = matched / candTokens.size.toDouble()
+                val hybridScore = (ratio * 85.0).toInt()
+                if (hybridScore > titleScore) titleScore = hybridScore
+            }
+        }
+
+        // Evitar falsos positivos entre secuelas (ej. "Parte dos" vs "Parte tres", "2" vs "3")
+        val querySequel = extractSequelNumber(normEs) ?: extractSequelNumber(normOrig)
+        val candSequel = extractSequelNumber(candNorm) ?: extractSequelNumber(candOrigNorm)
+        if (querySequel != null && candSequel != null && querySequel != candSequel) {
+            return 0
+        }
+        if ((querySequel != null && querySequel > 1 && candSequel == null) ||
+            (candSequel != null && candSequel > 1 && querySequel == null)
+        ) {
+            return 0
+        }
+
+        if (titleScore < 45) return 0
 
         val qYear = query.year
         val yearBonus = when {
             qYear == null || candidateYear == null -> 0
             candidateYear == qYear -> 40
-            kotlin.math.abs(candidateYear - qYear) == 1 -> 20
-            kotlin.math.abs(candidateYear - qYear) <= 2 -> 0
-            else -> -55
+            kotlin.math.abs(candidateYear - qYear) == 1 -> 15
+            else -> -60
         }
 
         return (titleScore + yearBonus).coerceAtLeast(0)
+    }
+
+    private fun extractSequelNumber(normalizedTitle: String): Int? {
+        if (normalizedTitle.isBlank()) return null
+        val tokens = normalizedTitle.split(" ")
+        for (i in tokens.indices.reversed()) {
+            val t = tokens[i]
+            val prev = tokens.getOrNull(i - 1)
+            when (t) {
+                "2", "ii" -> return 2
+                "3", "iii" -> return 3
+                "4", "iv" -> return 4
+                "5", "v" -> return 5
+                "6", "vi" -> return 6
+                "dos", "two" -> if (prev in setOf("parte", "part", "capitulo", "chapter", "volumen", "vol")) return 2
+                "tres", "three" -> if (prev in setOf("parte", "part", "capitulo", "chapter", "volumen", "vol")) return 3
+                "cuatro", "four" -> if (prev in setOf("parte", "part", "capitulo", "chapter", "volumen", "vol")) return 4
+            }
+        }
+        return null
     }
 
     /**

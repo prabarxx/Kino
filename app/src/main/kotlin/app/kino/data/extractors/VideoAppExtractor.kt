@@ -37,12 +37,15 @@ class VideoAppExtractor(
             Log.w(TAG, "VideoAppExtractor HTTP error (${candidate.embedUrl}): ${err.message}")
         }.getOrNull() ?: return@withContext null
 
-        val innerVimeos = Regex("""https://vimeos\.[a-z]+/embed-[a-zA-Z0-9]+\.html[^"'\\\s<>]*""")
+        val rawVimeos = Regex("""https://vimeos\.[a-z]+/embed-[a-zA-Z0-9]+\.html[^"'\\\s<>]*""")
             .find(html)?.value?.replace("\\/", "/")
             ?: return@withContext null
 
+        // Quitar ?cf=... para obtener siempre el reproductor estándar con XVSPlaybackGuard y X-XVS-Playback
+        val cleanVimeos = rawVimeos.substringBefore('?')
+
         val delegated = candidate.copy(
-            embedUrl = innerVimeos,
+            embedUrl = cleanVimeos,
             referer = "https://videoapp.zip/",
         )
         vimeosExtractor.extract(delegated)?.copy(candidate = candidate)

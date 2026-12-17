@@ -50,11 +50,7 @@ class WpfSiteProvider(
         val cacheKey = "${id.name}:${query.mediaType.name}:${query.tmdbId}"
         matchCache[cacheKey]?.let { return it }
 
-        val searchTerms = listOf(query.titleEs, query.originalTitle)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinctBy { ProviderMatching.normalizeTitle(it) }
-
+        val searchTerms = ProviderMatching.buildSearchTerms(query)
         val expectedType = if (query.mediaType == MediaType.MOVIE) "movies" else "tvshows"
 
         for (base in baseUrls) {
@@ -96,7 +92,7 @@ class WpfSiteProvider(
                 if (bestScore >= 120) break
             }
 
-            if (bestPost != null && bestScore >= 50) {
+            if (bestPost != null && bestScore >= 65) {
                 matchCache[cacheKey] = bestPost
                 Log.i(TAG, "[${id.displayName}] Match '${query.titleEs}' -> ${bestPost.title} (id=${bestPost.postId}, score=$bestScore)")
                 return bestPost

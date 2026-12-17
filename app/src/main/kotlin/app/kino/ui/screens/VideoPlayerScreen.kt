@@ -334,7 +334,12 @@ private fun VideoPlayerContent(
                 isResolving = false
                 isBuffering = false
                 errorMessage = if (result.candidates.isEmpty()) {
-                    "No se encontraron servidores en Español Latino para este título en LaMovie, CineCalidad ni Hackstore."
+                    val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                    if (media.year != null && media.year >= currentYear) {
+                        "Aún no disponible en streaming Latino (estreno reciente / en cines). Prueba otro título o reintenta más adelante."
+                    } else {
+                        "No se encontraron servidores en Español Latino para este título en LaMovie, CineCalidad ni Hackstore."
+                    }
                 } else {
                     "Ningún servidor respondió correctamente. Prueba cambiar de fuente o reintentar."
                 }
