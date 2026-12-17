@@ -929,11 +929,9 @@ fun MediaDetailsScreen(
                 }
 
                 2 -> {
-                    val combined = remember(details) {
-                        val saga = details?.collectionParts.orEmpty().filter { it.id != media.id }
-                        val recs = details?.recommendations.orEmpty()
-                        (saga + recs).distinctBy { it.mediaKey }
-                    }
+                    val saga = details?.collectionParts.orEmpty().filter { it.id != media.id }
+                    val recs = details?.recommendations.orEmpty()
+                    val combined = (saga + recs).distinctBy { it.mediaKey }
                     if (combined.isEmpty()) {
                         item {
                             Text(
