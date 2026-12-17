@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist lavender cinema play clapper/prism icon matching Yokan's OLED aesthetic -->
+    <path
+        android:fillColor="#D0BCFF"
+        android:pathData="M42,33 L42,75 L76,54 Z" />
+    <path
+        android:fillColor="#6750A4"
+        android:pathData="M34,33 L39,33 L39,75 L34,75 Z" />
+</vector>

@@ -1,0 +1,115 @@
+name: Build Kino Android APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build Android Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore release keystore from secrets (or generate ephemeral)
+        id: keystore
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
+            echo "store_pass=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_OUTPUT"
+            echo "key_alias=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_OUTPUT"
+            echo "key_pass=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_OUTPUT"
+          else
+            keytool -genkeypair \
+              -alias kino \
+              -keypass kino123 \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass kino123 \
+              -dname "CN=Kino, OU=Kino, O=Kino, L=Local, S=State, C=PE" \
+              -validity 10000 \
+              -keyalg RSA \
+              -keysize 2048
+            echo "store_pass=kino123" >> "$GITHUB_OUTPUT"
+            echo "key_alias=kino" >> "$GITHUB_OUTPUT"
+            echo "key_pass=kino123" >> "$GITHUB_OUTPUT"
+            echo "::warning::Usando keystore efímero. Configura los secrets ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD para actualizaciones sin desinstalar."
+          fi
+          echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android Release APK
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease \
+            -Psigning_release_storeFile="${{ steps.keystore.outputs.keystore_path }}" \
+            -Psigning_release_storePassword="${{ steps.keystore.outputs.store_pass }}" \
+            -Psigning_release_keyAlias="${{ steps.keystore.outputs.key_alias }}" \
+            -Psigning_release_keyPassword="${{ steps.keystore.outputs.key_pass }}" \
+            --stacktrace
+
+      - name: Organize APK
+        run: |
+          mkdir -p output_apks
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "::error::No se encontró ningún APK en app/build/outputs/apk/release"
+            find app/build/outputs/apk -type f || true
+            exit 1
+          fi
+          cp "$APK" output_apks/kino-universal.apk
+          ls -lh output_apks/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kino-apk
+          path: output_apks/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (solo en tags v*)
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Kino ${{ github.ref_name }}
+          body: |
+            ## Kino ${{ github.ref_name }}
+
+            Cliente nativo de películas y series en Español Latino con diseño estilo Yokan.
+
+            ### Archivo disponible:
+            - **`kino-universal.apk`**: APK universal compatible con Android 8.0+ (arm64-v8a / armeabi-v7a / x86_64).
+          draft: false
+          prerelease: false
+          files: |
+            output_apks/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
