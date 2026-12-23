@@ -28,11 +28,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Set up JDK 8 (required by Tizen CLI CipherUtil)
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '8'
 
       - name: Set up Node.js (syntax verification)
         uses: actions/setup-node@v4
@@ -105,8 +105,8 @@ jobs:
             </profile>
           </profiles>
           EOF
-            tizen cli-config -g "default.profiles.path=$PROFILES_XML"
-            tizen cli-config -g "profiles.path=$PROFILES_XML" || true
+            tizen cli-config -g "profiles.path=$PROFILES_XML"
+            tizen cli-config "default.profiles.path=$PROFILES_XML" || true
             echo "signed_mode=samsung" >> "$GITHUB_OUTPUT"
             echo "Samsung TV certificate profile 'KinoTV' configured successfully."
           else
