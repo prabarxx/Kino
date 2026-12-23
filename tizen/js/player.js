@@ -48,6 +48,7 @@
   var audioTracks = [];
   var selectedAudioIdx = -1;
   var audioAppliedForStream = false;
+  var selectedQualityMode = 'max'; // 'max' = máxima resolución fija (1080p), 'hd' = Auto HD, o índice numérico
   var onExitCallback = null;
   var openModalFn = null;
   var closeModalFn = null;
@@ -280,6 +281,55 @@
   }
 
   /* ---- Inicio de reproducción de un ResolvedStream ---- */
+  function serviceGet(path) {
+    var base = (window.KINO_CONFIG && window.KINO_CONFIG.SERVICE_URL) || 'http://127.0.0.1:8787';
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', base + path, true);
+      xhr.timeout = 8000;
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try { resolve(JSON.parse(xhr.responseText)); }
+          catch (e) { reject(e); }
+        } else {
+          reject(new Error('HTTP ' + xhr.status));
+        }
+      };
+      xhr.onerror = function () { reject(new Error('Error servicio')); };
+      xhr.ontimeout = function () { reject(new Error('Timeout')); };
+      xhr.send();
+    });
+  }
+
+  function updateResolutionBadge() {
+    if (!useAvPlay || !isPrepared) return;
+    try {
+      var info = window.webapis.avplay.getCurrentStreamInfo() || [];
+      for (var i = 0; i < info.length; i++) {
+        if (info[i].type === 'VIDEO') {
+          var ex = {};
+          try { ex = JSON.parse(info[i].extra_info || '{}'); } catch (e) {}
+          var w = parseInt(ex.Width || ex.width, 10) || 0;
+          var h = parseInt(ex.Height || ex.height, 10) || 0;
+          if (w > 0 && h > 0) {
+            var effH = Math.max(h, Math.round((w * 9) / 16));
+            var lbl = effH >= 2000 ? '4K' : (effH >= 1000 ? '1080p' : (effH >= 680 ? '720p' : (effH >= 440 ? '480p' : (h + 'p'))));
+            osdQualBadge.textContent = lbl + ' (' + w + 'x' + h + ')';
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function buildPlaybackUrl(stream) {
+    var baseUrl = stream.proxyUrl || stream.streamUrl;
+    if (stream.isHls && baseUrl.indexOf('/master.m3u8') !== -1) {
+      return baseUrl + '?q=' + encodeURIComponent(selectedQualityMode || 'max');
+    }
+    return baseUrl;
+  }
+
   function startStreamPlayback(stream) {
     activeStream = stream;
     if (stream.candidate && stream.candidate.uniqueKey) {
@@ -287,22 +337,25 @@
     }
 
     osdProvBadge.textContent = (stream.candidate && stream.candidate.displayLabel) || 'Español Latino';
-    osdQualBadge.textContent = stream.quality || 'HD';
+    osdQualBadge.textContent = selectedQualityMode === 'max' ? 'Máxima (1080p)' : (stream.quality || 'HD');
     setLoading(true, 'Conectando con ' + osdProvBadge.textContent + '...');
 
     stopPlaybackEngine();
 
-    var url = stream.proxyUrl || stream.streamUrl;
+    var url = buildPlaybackUrl(stream);
 
     if (useAvPlay) {
       try {
         window.webapis.avplay.open(url);
         window.webapis.avplay.setDisplayRect(0, 0, 1920, 1080);
         try {
+          window.webapis.avplay.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=HIGHEST|SKIPBITRATE=LOWEST|FIXED_MAX_RESOLUTION=3840X2160');
+        } catch (e) {}
+        try {
           window.webapis.avplay.setDisplayMethod(ASPECT_MODES[aspectIdx].id);
         } catch (e) {}
         try {
-          window.webapis.avplay.setTimeoutForBuffering(15);
+          window.webapis.avplay.setTimeoutForBuffering(20);
         } catch (e) {}
 
         window.webapis.avplay.setListener({
@@ -367,7 +420,11 @@
             return;
           }
           // Samsung AVPlay exige estado PLAYING para setSelectTrack('AUDIO', ...)
-          setTimeout(function () { detectAndSelectLatinoAudio(5); }, 300);
+          setTimeout(function () {
+            detectAndSelectLatinoAudio(5);
+            updateResolutionBadge();
+          }, 350);
+          setTimeout(updateResolutionBadge, 1800);
           updatePlayButton();
           updateTimeUi(currentPosMs, durationMs);
           showOsd(false);
@@ -555,6 +612,73 @@
     openModalFn('Servidores en Español Latino', items, function () {
       window.KinoNav.setScope(osdEl);
       window.KinoNav.setFocus($('btn-osd-servers'));
+    });
+  }
+
+  function openQualityModal() {
+    if (!openModalFn || !activeStream || !activeStream.proxyToken) return;
+    serviceGet('/stream/' + activeStream.proxyToken + '/variants').then(function (data) {
+      var variants = (data && data.variants) || [];
+      var items = [
+        {
+          title: 'Máxima fija (recomendado)',
+          sub: 'Bloquea la mejor resolución disponible (1080p / 4K)',
+          badge: selectedQualityMode === 'max' ? 'ACTIVO' : 'MAX',
+          active: selectedQualityMode === 'max',
+          onClick: function () {
+            closeModalFn();
+            selectedQualityMode = 'max';
+            resumeSeekMs = currentPosMs;
+            startStreamPlayback(activeStream);
+          }
+        },
+        {
+          title: 'Auto HD (1080p / 720p)',
+          sub: 'Adaptable entre calidades HD sin caer a 360p',
+          badge: selectedQualityMode === 'hd' ? 'ACTIVO' : 'AUTO',
+          active: selectedQualityMode === 'hd',
+          onClick: function () {
+            closeModalFn();
+            selectedQualityMode = 'hd';
+            resumeSeekMs = currentPosMs;
+            startStreamPlayback(activeStream);
+          }
+        }
+      ];
+      for (var i = 0; i < variants.length; i++) {
+        (function (v) {
+          var modeStr = String(v.index);
+          var isCur = selectedQualityMode === modeStr;
+          var mbps = v.bandwidth ? ((v.bandwidth / 1000000).toFixed(1) + ' Mbps') : '';
+          items.push({
+            title: v.label + ' (' + v.resolution + ')',
+            sub: mbps ? ('Bitrate aproximado: ' + mbps) : 'Resolución fija',
+            badge: isCur ? 'ACTIVO' : v.label,
+            active: isCur,
+            onClick: function () {
+              closeModalFn();
+              selectedQualityMode = modeStr;
+              resumeSeekMs = currentPosMs;
+              startStreamPlayback(activeStream);
+            }
+          });
+        })(variants[i]);
+      }
+      openModalFn('Calidad de Video', items, function () {
+        window.KinoNav.setScope(osdEl);
+        window.KinoNav.setFocus($('btn-osd-quality'));
+      });
+    }).catch(function () {
+      openModalFn('Calidad de Video', [{
+        title: 'Calidad única del servidor',
+        sub: osdQualBadge.textContent || 'HD',
+        badge: 'ACTIVO',
+        active: true,
+        onClick: function () { closeModalFn(); }
+      }], function () {
+        window.KinoNav.setScope(osdEl);
+        window.KinoNav.setFocus($('btn-osd-quality'));
+      });
     });
   }
 
@@ -827,6 +951,7 @@
       seekByDelta(s * 1000);
     };
     $('btn-osd-servers').onclick = openServersModal;
+    $('btn-osd-quality').onclick = openQualityModal;
     $('btn-osd-audio').onclick = openAudioModal;
     btnAspect.onclick = cycleAspectMode;
     btnEpisodes.onclick = openEpisodesModal;

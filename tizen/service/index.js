@@ -1434,7 +1434,26 @@ function extractGroupId(line) {
   return m ? m[1] : 'default';
 }
 
-function rewriteHlsPlaylist(content, baseUrl, token) {
+function parseVariantMeta(streamInfLine) {
+  var bwM = streamInfLine.match(/BANDWIDTH=(\d+)/i);
+  var resM = streamInfLine.match(/RESOLUTION=(\d+)x(\d+)/i);
+  var bw = bwM ? parseInt(bwM[1], 10) : 0;
+  var w = resM ? parseInt(resM[1], 10) : 0;
+  var h = resM ? parseInt(resM[2], 10) : 0;
+  // Películas cinemascope (ej. 1920x800) son 1080p reales aunque la altura sin barras sea 800
+  var effH = Math.max(h, Math.round((w * 9) / 16));
+  var label = 'HD';
+  if (effH >= 2000) label = '4K';
+  else if (effH >= 1000) label = '1080p';
+  else if (effH >= 680) label = '720p';
+  else if (effH >= 440) label = '480p';
+  else if (effH > 0) label = '360p';
+  else if (bw >= 2000000) label = '1080p';
+  else if (bw >= 1000000) label = '720p';
+  return { bandwidth: bw, width: w, height: h, effectiveHeight: effH, label: label };
+}
+
+function rewriteHlsPlaylist(content, baseUrl, token, session, qualityParam) {
   var lines = String(content || '').split(/\r?\n/);
   var proxyBase = 'http://' + HOST + ':' + PORT + '/stream/' + token;
 
@@ -1442,10 +1461,14 @@ function rewriteHlsPlaylist(content, baseUrl, token) {
   var spanishByGroup = Object.create(null);
   var spanishAudioId = null;
   var hasMuxedVodVariants = false;
+  var isMaster = false;
 
   for (var a = 0; a < lines.length; a++) {
     var l = lines[a].trim();
-    if (l.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(l)) {
+    if (l.indexOf('#EXT-X-STREAM-INF:') === 0) {
+      isMaster = true;
+    } else if (l.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(l)) {
+      isMaster = true;
       var gid = extractGroupId(l);
       if (isSpanishAudioLine(l)) {
         var isCast = isCastellanoAudioLine(l);
@@ -1463,74 +1486,170 @@ function rewriteHlsPlaylist(content, baseUrl, token) {
     }
   }
 
-  // Si el servidor usa nginx-vod muxed (ej. Vimeos index-v1-a3.m3u8 con Inglés muxado) y tenemos el ID español (ej. a1),
-  // reescribimos las variantes directamente a index-v1-a1.m3u8 y removemos el bloque AUDIO externo
-  // para que Samsung AVPlay reproduzca 100% video+audio Español Latino sin ambigüedad ni desincronización.
   var rewriteToMuxedSpanish = !!(hasMuxedVodVariants && spanishAudioId);
 
-  var out = [];
+  // 2. Si es master playlist, extraer variantes para ordenarlas de MAYOR a MENOR calidad
+  //    y evitar que Samsung AVPlay comience o caiga a resoluciones bajas (266p/360p)
+  if (isMaster) {
+    var headerLines = [];
+    var variantBlocks = [];
+    var footerLines = [];
 
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i];
-    var trimmed = line.trim();
-
-    if (!trimmed) {
-      out.push(line);
-      continue;
-    }
-
-    if (trimmed.charAt(0) === '#') {
-      var modified = line;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var trimmed = line.trim();
+      if (!trimmed) continue;
 
       if (trimmed.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(trimmed)) {
-        if (rewriteToMuxedSpanish) {
-          continue;
-        }
+        if (rewriteToMuxedSpanish) continue;
         var curGid = extractGroupId(trimmed);
         if (spanishByGroup[curGid]) {
-          // Mantener únicamente la pista Español Latino en este grupo para que AVPlay nunca caiga en Inglés
-          if (spanishByGroup[curGid].lineIndex !== i) {
-            continue;
-          }
-          modified = modified.replace(/DEFAULT=(YES|NO)/gi, 'DEFAULT=YES');
-          modified = modified.replace(/AUTOSELECT=(YES|NO)/gi, 'AUTOSELECT=YES');
-          if (!/DEFAULT=/i.test(modified)) modified += ',DEFAULT=YES';
-          if (!/AUTOSELECT=/i.test(modified)) modified += ',AUTOSELECT=YES';
+          if (spanishByGroup[curGid].lineIndex !== i) continue;
+          var modMedia = line
+            .replace(/DEFAULT=(YES|NO)/gi, 'DEFAULT=YES')
+            .replace(/AUTOSELECT=(YES|NO)/gi, 'AUTOSELECT=YES');
+          if (!/DEFAULT=/i.test(modMedia)) modMedia += ',DEFAULT=YES';
+          if (!/AUTOSELECT=/i.test(modMedia)) modMedia += ',AUTOSELECT=YES';
+          modMedia = modMedia.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
+            var absM = urlMod.resolve(baseUrl, uriVal);
+            return 'URI="' + proxyBase + '/playlist.m3u8?u=' + b64UrlEncode(absM) + '"';
+          });
+          headerLines.push(modMedia);
+        } else {
+          var modOther = line.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
+            var absO = urlMod.resolve(baseUrl, uriVal);
+            var isPlO = /\.m3u8(\?|$)/i.test(absO);
+            return 'URI="' + proxyBase + (isPlO ? '/playlist.m3u8?u=' : '/seg?u=') + b64UrlEncode(absO) + '"';
+          });
+          headerLines.push(modOther);
         }
+        continue;
       }
 
-      if (rewriteToMuxedSpanish && trimmed.indexOf('#EXT-X-STREAM-INF:') === 0) {
-        modified = modified.replace(/,AUDIO="[^"]*"/gi, '').replace(/AUDIO="[^"]*",/gi, '');
-      }
-
-      // Reescribir URI="..." dentro de etiquetas (#EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, #EXT-X-I-FRAME-STREAM-INF)
-      if (modified.indexOf('URI="') !== -1) {
-        modified = modified.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
-          var targetVal = uriVal;
+      if (trimmed.indexOf('#EXT-X-STREAM-INF:') === 0) {
+        var infLine = line;
+        if (rewriteToMuxedSpanish) {
+          infLine = infLine.replace(/,AUDIO="[^"]*"/gi, '').replace(/AUDIO="[^"]*",/gi, '');
+        }
+        // Buscar la siguiente línea no vacía con la URL de la variante
+        var j = i + 1;
+        while (j < lines.length && !lines[j].trim()) j++;
+        if (j < lines.length) {
+          var rawUrl = lines[j].trim();
           if (rewriteToMuxedSpanish) {
-            targetVal = targetVal.replace(/(index|iframes)-v(\d+)-a\d+\.m3u8/i, '$1-v$2-' + spanishAudioId + '.m3u8');
+            rawUrl = rawUrl.replace(/index-v(\d+)-a\d+\.m3u8/i, 'index-v$1-' + spanishAudioId + '.m3u8');
           }
-          var abs = urlMod.resolve(baseUrl, targetVal);
-          var isPl = /\.m3u8(\?|$)/i.test(abs);
-          var route = isPl ? '/playlist.m3u8?u=' : '/seg?u=';
-          return 'URI="' + proxyBase + route + b64UrlEncode(abs) + '"';
+          var absV = urlMod.resolve(baseUrl, rawUrl);
+          var meta = parseVariantMeta(infLine);
+          variantBlocks.push({
+            inf: infLine,
+            url: proxyBase + '/playlist.m3u8?u=' + b64UrlEncode(absV),
+            meta: meta
+          });
+          i = j;
+        }
+        continue;
+      }
+
+      if (trimmed.indexOf('#EXT-X-I-FRAME-STREAM-INF:') === 0) {
+        var modIf = line.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
+          var tv = rewriteToMuxedSpanish
+            ? uriVal.replace(/(index|iframes)-v(\d+)-a\d+\.m3u8/i, '$1-v$2-' + spanishAudioId + '.m3u8')
+            : uriVal;
+          var absIf = urlMod.resolve(baseUrl, tv);
+          return 'URI="' + proxyBase + '/playlist.m3u8?u=' + b64UrlEncode(absIf) + '"';
+        });
+        footerLines.push(modIf);
+        continue;
+      }
+
+      if (trimmed.indexOf('URI="') !== -1) {
+        line = line.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
+          var absU = urlMod.resolve(baseUrl, uriVal);
+          var isPlU = /\.m3u8(\?|$)/i.test(absU);
+          return 'URI="' + proxyBase + (isPlU ? '/playlist.m3u8?u=' : '/seg?u=') + b64UrlEncode(absU) + '"';
         });
       }
-
-      out.push(modified);
-    } else {
-      var rawTarget = trimmed;
-      if (rewriteToMuxedSpanish) {
-        rawTarget = rawTarget.replace(/index-v(\d+)-a\d+\.m3u8/i, 'index-v$1-' + spanishAudioId + '.m3u8');
-      }
-      var absUrl = urlMod.resolve(baseUrl, rawTarget);
-      var prevLine = i > 0 ? lines[i - 1].trim() : '';
-      var isPlaylist = /\.m3u8(\?|$)/i.test(absUrl) || prevLine.indexOf('#EXT-X-STREAM-INF:') === 0;
-      var endpoint = isPlaylist ? '/playlist.m3u8?u=' : '/seg?u=';
-      out.push(proxyBase + endpoint + b64UrlEncode(absUrl));
+      headerLines.push(line);
     }
+
+    // Ordenar variantes de MAYOR calidad (1080p/4K) a MENOR
+    variantBlocks.sort(function (x, y) {
+      if (y.meta.effectiveHeight !== x.meta.effectiveHeight) {
+        return y.meta.effectiveHeight - x.meta.effectiveHeight;
+      }
+      return y.meta.bandwidth - x.meta.bandwidth;
+    });
+
+    // Guardar lista de calidades disponibles en la sesión para el selector de Calidad del OSD
+    if (session && variantBlocks.length > 0) {
+      var list = [];
+      for (var v = 0; v < variantBlocks.length; v++) {
+        var vm = variantBlocks[v].meta;
+        list.push({
+          index: v,
+          label: vm.label,
+          resolution: (vm.width && vm.height) ? (vm.width + 'x' + vm.height) : vm.label,
+          bandwidth: vm.bandwidth,
+          effectiveHeight: vm.effectiveHeight
+        });
+      }
+      session.variants = list;
+    }
+
+    // Seleccionar variantes a exponer según parámetro ?q= (por defecto: 'max' / HD sin 266p/360p)
+    var qMode = String(qualityParam || 'hd').toLowerCase();
+    var chosen = variantBlocks;
+    if (variantBlocks.length > 1) {
+      if (qMode === 'max') {
+        chosen = [variantBlocks[0]];
+      } else if (/^\d+$/.test(qMode)) {
+        var idx = parseInt(qMode, 10);
+        if (idx >= 0 && idx < variantBlocks.length) chosen = [variantBlocks[idx]];
+      } else if (qMode === 'hd') {
+        // Mantener solo variantes HD (>= 680p efectiva) para que AVPlay arranque en 1080p y nunca caiga a 266p/360p
+        var hdOnly = [];
+        for (var h = 0; h < variantBlocks.length; h++) {
+          if (variantBlocks[h].meta.effectiveHeight >= 680) hdOnly.push(variantBlocks[h]);
+        }
+        chosen = hdOnly.length > 0 ? hdOnly : [variantBlocks[0]];
+      }
+    }
+
+    var masterOut = [];
+    for (var hl = 0; hl < headerLines.length; hl++) masterOut.push(headerLines[hl]);
+    for (var vb = 0; vb < chosen.length; vb++) {
+      masterOut.push(chosen[vb].inf);
+      masterOut.push(chosen[vb].url);
+    }
+    for (var fl = 0; fl < footerLines.length; fl++) masterOut.push(footerLines[fl]);
+    return masterOut.join('\n');
   }
 
+  // 3. Playlist de segmentos (variant m3u8)
+  var out = [];
+  for (var s = 0; s < lines.length; s++) {
+    var sLine = lines[s];
+    var sTrim = sLine.trim();
+    if (!sTrim) {
+      out.push(sLine);
+      continue;
+    }
+    if (sTrim.charAt(0) === '#') {
+      if (sLine.indexOf('URI="') !== -1) {
+        sLine = sLine.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
+          var abs = urlMod.resolve(baseUrl, uriVal);
+          var isPl = /\.m3u8(\?|$)/i.test(abs);
+          return 'URI="' + proxyBase + (isPl ? '/playlist.m3u8?u=' : '/seg?u=') + b64UrlEncode(abs) + '"';
+        });
+      }
+      out.push(sLine);
+    } else {
+      var absSeg = urlMod.resolve(baseUrl, sTrim);
+      var isPlSeg = /\.m3u8(\?|$)/i.test(absSeg);
+      out.push(proxyBase + (isPlSeg ? '/playlist.m3u8?u=' : '/seg?u=') + b64UrlEncode(absSeg));
+    }
+  }
   return out.join('\n');
 }
 
@@ -1753,8 +1872,8 @@ function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
-  // 7. Proxy HLS y MP4: /stream/:token/(master.m3u8|playlist.m3u8|seg|video.mp4)
-  var streamMatch = pathname.match(/^\/stream\/([a-f0-9]+)\/(master\.m3u8|playlist\.m3u8|seg|video\.mp4)$/);
+  // 7. Proxy HLS y MP4: /stream/:token/(master.m3u8|playlist.m3u8|seg|video.mp4|variants)
+  var streamMatch = pathname.match(/^\/stream\/([a-f0-9]+)\/(master\.m3u8|playlist\.m3u8|seg|video\.mp4|variants)$/);
   if (streamMatch) {
     var token = streamMatch[1];
     var action = streamMatch[2];
@@ -1762,6 +1881,10 @@ function handleRequest(req, res) {
     if (!session) {
       res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
       return res.end('Session expired');
+    }
+
+    if (action === 'variants') {
+      return sendJson(res, 200, { variants: session.variants || [] });
     }
 
     if (action === 'master.m3u8' || action === 'playlist.m3u8') {
@@ -1779,7 +1902,7 @@ function handleRequest(req, res) {
           res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
           return res.end('Playlist fetch failed');
         }
-        var rewritten = rewriteHlsPlaylist(r.body, r.finalUrl || targetPl, token);
+        var rewritten = rewriteHlsPlaylist(r.body, r.finalUrl || targetPl, token, session, action === 'master.m3u8' ? qs.q : null);
         res.writeHead(200, {
           'Content-Type': 'application/vnd.apple.mpegurl',
           'Access-Control-Allow-Origin': '*',
