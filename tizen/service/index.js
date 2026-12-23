@@ -1422,21 +1422,52 @@ function isSpanishAudioLine(line) {
   return false;
 }
 
+function isCastellanoAudioLine(line) {
+  var l = line.toLowerCase();
+  if (/language=["']es-es["']/i.test(l)) return true;
+  if (/name=["'][^"']*(castellano|spain|espana|españa)[^"']*["']/i.test(l)) return true;
+  return false;
+}
+
+function extractGroupId(line) {
+  var m = line.match(/GROUP-ID="([^"]+)"/i);
+  return m ? m[1] : 'default';
+}
+
 function rewriteHlsPlaylist(content, baseUrl, token) {
   var lines = String(content || '').split(/\r?\n/);
   var proxyBase = 'http://' + HOST + ':' + PORT + '/stream/' + token;
 
-  // Detectar si el master tiene pistas de audio y alguna es Español Latino
-  var hasAudioTracks = false;
-  var hasSpanishAudio = false;
+  // 1. Inspeccionar pistas de audio y detectar la pista Español Latino (y su ID a1/a2/a3 en nginx-vod)
+  var spanishByGroup = Object.create(null);
+  var spanishAudioId = null;
+  var hasMuxedVodVariants = false;
+
   for (var a = 0; a < lines.length; a++) {
-    if (lines[a].indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(lines[a])) {
-      hasAudioTracks = true;
-      if (isSpanishAudioLine(lines[a])) hasSpanishAudio = true;
+    var l = lines[a].trim();
+    if (l.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(l)) {
+      var gid = extractGroupId(l);
+      if (isSpanishAudioLine(l)) {
+        var isCast = isCastellanoAudioLine(l);
+        if (!spanishByGroup[gid] || (spanishByGroup[gid].isCast && !isCast)) {
+          spanishByGroup[gid] = { lineIndex: a, isCast: isCast };
+          var uriM = l.match(/URI="([^"]+)"/i);
+          if (uriM && uriM[1]) {
+            var idM = uriM[1].match(/index-(a\d+)\.m3u8/i);
+            if (idM) spanishAudioId = idM[1];
+          }
+        }
+      }
+    } else if (l && l.charAt(0) !== '#' && /index-v\d+-a\d+\.m3u8/i.test(l)) {
+      hasMuxedVodVariants = true;
     }
   }
 
-  var spanishDefaultSet = false;
+  // Si el servidor usa nginx-vod muxed (ej. Vimeos index-v1-a3.m3u8 con Inglés muxado) y tenemos el ID español (ej. a1),
+  // reescribimos las variantes directamente a index-v1-a1.m3u8 y removemos el bloque AUDIO externo
+  // para que Samsung AVPlay reproduzca 100% video+audio Español Latino sin ambigüedad ni desincronización.
+  var rewriteToMuxedSpanish = !!(hasMuxedVodVariants && spanishAudioId);
+
   var out = [];
 
   for (var i = 0; i < lines.length; i++) {
@@ -1451,24 +1482,35 @@ function rewriteHlsPlaylist(content, baseUrl, token) {
     if (trimmed.charAt(0) === '#') {
       var modified = line;
 
-      // Forzar pista de audio Español Latino como DEFAULT=YES si existe
-      if (hasAudioTracks && hasSpanishAudio && trimmed.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(trimmed)) {
-        var isEs = isSpanishAudioLine(trimmed);
-        if (isEs && !spanishDefaultSet) {
-          spanishDefaultSet = true;
+      if (trimmed.indexOf('#EXT-X-MEDIA:') === 0 && /TYPE=AUDIO/i.test(trimmed)) {
+        if (rewriteToMuxedSpanish) {
+          continue;
+        }
+        var curGid = extractGroupId(trimmed);
+        if (spanishByGroup[curGid]) {
+          // Mantener únicamente la pista Español Latino en este grupo para que AVPlay nunca caiga en Inglés
+          if (spanishByGroup[curGid].lineIndex !== i) {
+            continue;
+          }
           modified = modified.replace(/DEFAULT=(YES|NO)/gi, 'DEFAULT=YES');
           modified = modified.replace(/AUTOSELECT=(YES|NO)/gi, 'AUTOSELECT=YES');
           if (!/DEFAULT=/i.test(modified)) modified += ',DEFAULT=YES';
           if (!/AUTOSELECT=/i.test(modified)) modified += ',AUTOSELECT=YES';
-        } else {
-          modified = modified.replace(/DEFAULT=YES/gi, 'DEFAULT=NO');
         }
       }
 
-      // Reescribir URI="..." dentro de etiquetas (#EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, etc.)
+      if (rewriteToMuxedSpanish && trimmed.indexOf('#EXT-X-STREAM-INF:') === 0) {
+        modified = modified.replace(/,AUDIO="[^"]*"/gi, '').replace(/AUDIO="[^"]*",/gi, '');
+      }
+
+      // Reescribir URI="..." dentro de etiquetas (#EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP, #EXT-X-I-FRAME-STREAM-INF)
       if (modified.indexOf('URI="') !== -1) {
         modified = modified.replace(/URI="([^"]+)"/g, function (_full, uriVal) {
-          var abs = urlMod.resolve(baseUrl, uriVal);
+          var targetVal = uriVal;
+          if (rewriteToMuxedSpanish) {
+            targetVal = targetVal.replace(/(index|iframes)-v(\d+)-a\d+\.m3u8/i, '$1-v$2-' + spanishAudioId + '.m3u8');
+          }
+          var abs = urlMod.resolve(baseUrl, targetVal);
           var isPl = /\.m3u8(\?|$)/i.test(abs);
           var route = isPl ? '/playlist.m3u8?u=' : '/seg?u=';
           return 'URI="' + proxyBase + route + b64UrlEncode(abs) + '"';
@@ -1477,7 +1519,11 @@ function rewriteHlsPlaylist(content, baseUrl, token) {
 
       out.push(modified);
     } else {
-      var absUrl = urlMod.resolve(baseUrl, trimmed);
+      var rawTarget = trimmed;
+      if (rewriteToMuxedSpanish) {
+        rawTarget = rawTarget.replace(/index-v(\d+)-a\d+\.m3u8/i, 'index-v$1-' + spanishAudioId + '.m3u8');
+      }
+      var absUrl = urlMod.resolve(baseUrl, rawTarget);
       var prevLine = i > 0 ? lines[i - 1].trim() : '';
       var isPlaylist = /\.m3u8(\?|$)/i.test(absUrl) || prevLine.indexOf('#EXT-X-STREAM-INF:') === 0;
       var endpoint = isPlaylist ? '/playlist.m3u8?u=' : '/seg?u=';

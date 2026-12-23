@@ -47,6 +47,7 @@
   var aspectIdx = 0;
   var audioTracks = [];
   var selectedAudioIdx = -1;
+  var audioAppliedForStream = false;
   var onExitCallback = null;
   var openModalFn = null;
   var closeModalFn = null;
@@ -197,13 +198,22 @@
     return str.indexOf('es-es') !== -1 || str.indexOf('castellano') !== -1 || str.indexOf('spain') !== -1;
   }
 
-  function detectAndSelectLatinoAudio() {
-    audioTracks = [];
-    selectedAudioIdx = -1;
-    if (!useAvPlay) {
+  function detectAndSelectLatinoAudio(retriesLeft) {
+    if (!useAvPlay || !isActive) {
       osdAudioBadge.textContent = 'Audio: Latino';
       return;
     }
+    var state = '';
+    try { state = window.webapis.avplay.getState(); } catch (e) {}
+    if (state !== 'PLAYING') {
+      if ((retriesLeft || 0) > 0) {
+        setTimeout(function () { detectAndSelectLatinoAudio(retriesLeft - 1); }, 350);
+      }
+      return;
+    }
+
+    audioTracks = [];
+    selectedAudioIdx = -1;
     try {
       var tracks = window.webapis.avplay.getTotalTrackInfo() || [];
       var bestEs = null;
@@ -228,8 +238,14 @@
       var target = bestEs || fallbackEs || (audioTracks.length > 0 ? audioTracks[0] : null);
       if (target) {
         selectedAudioIdx = target.index;
-        try { window.webapis.avplay.setSelectTrack('AUDIO', target.index); } catch (e) {}
-        osdAudioBadge.textContent = 'Audio: ' + (target.language ? target.language.toUpperCase() : target.name);
+        if (audioTracks.length > 1) {
+          try { window.webapis.avplay.setSelectTrack('AUDIO', target.index); } catch (e) {}
+        }
+        audioAppliedForStream = true;
+        osdAudioBadge.textContent = 'Audio: ' + (target.language ? target.language.toUpperCase() : 'Latino');
+      } else if ((retriesLeft || 0) > 0) {
+        setTimeout(function () { detectAndSelectLatinoAudio(retriesLeft - 1); }, 400);
+        return;
       } else {
         osdAudioBadge.textContent = 'Audio: Latino';
       }
@@ -301,6 +317,9 @@
           },
           onbufferingcomplete: function () {
             setLoading(false);
+            if (!audioAppliedForStream) {
+              detectAndSelectLatinoAudio(3);
+            }
           },
           oncurrentplaytime: function (ms) {
             currentPosMs = ms || 0;
@@ -332,8 +351,8 @@
 
         window.webapis.avplay.prepareAsync(function () {
           isPrepared = true;
+          audioAppliedForStream = false;
           try { durationMs = window.webapis.avplay.getDuration() || 0; } catch (e) { durationMs = 0; }
-          detectAndSelectLatinoAudio();
           setLoading(false);
           if (resumeSeekMs > 5000 && (!durationMs || resumeSeekMs < durationMs - 15000)) {
             var seekTarget = resumeSeekMs;
@@ -347,6 +366,8 @@
             handlePlaybackFailure('No se pudo iniciar AVPlay');
             return;
           }
+          // Samsung AVPlay exige estado PLAYING para setSelectTrack('AUDIO', ...)
+          setTimeout(function () { detectAndSelectLatinoAudio(5); }, 300);
           updatePlayButton();
           updateTimeUi(currentPosMs, durationMs);
           showOsd(false);
@@ -560,7 +581,14 @@
             onClick: function () {
               selectedAudioIdx = tr.index;
               if (useAvPlay) {
-                try { window.webapis.avplay.setSelectTrack('AUDIO', tr.index); } catch (e) {}
+                try {
+                  if (window.webapis.avplay.getState() === 'PAUSED') {
+                    window.webapis.avplay.play();
+                    isPlaying = true;
+                    updatePlayButton();
+                  }
+                  window.webapis.avplay.setSelectTrack('AUDIO', tr.index);
+                } catch (e) {}
               }
               osdAudioBadge.textContent = 'Audio: ' + (tr.language ? tr.language.toUpperCase() : tr.name);
               closeModalFn();
