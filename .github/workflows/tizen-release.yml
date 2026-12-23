@@ -1,0 +1,180 @@
+name: Build Kino Samsung TV (Tizen WGT)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tizen/**'
+      - '.github/workflows/tizen-release.yml'
+    tags:
+      - 'v*'
+      - 'tv-*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-tizen:
+    name: Package & Sign Kino TV (.wgt)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Node.js (syntax verification)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate JavaScript syntax
+        run: |
+          node --check tizen/service/index.js
+          for f in tizen/js/*.js; do
+            node --check "$f"
+          done
+          echo "All JS files passed syntax check."
+
+      - name: Install Tizen CLI (lightweight official binaries)
+        run: |
+          TIZEN_DIR="$RUNNER_TEMP/tizen-studio"
+          DATA_DIR="$RUNNER_TEMP/tizen-data"
+          mkdir -p "$TIZEN_DIR" "$DATA_DIR/profile" "$RUNNER_TEMP/zips"
+          cd "$RUNNER_TEMP/zips"
+          curl -fsSL -o common-cli.zip "https://download.tizen.org/sdk/tizenstudio/official/binary/new-common-cli_2.5.107_ubuntu-64.zip"
+          curl -fsSL -o web-cli.zip "https://download.tizen.org/sdk/tizenstudio/official/binary/new-web-cli_2.5.93_ubuntu-64.zip"
+          curl -fsSL -o cert-enc.zip "https://download.tizen.org/sdk/tizenstudio/official/binary/certificate-encryptor_1.0.7_ubuntu-64.zip"
+          curl -fsSL -o sdb.zip "https://download.tizen.org/sdk/tizenstudio/official/binary/sdb_4.2.36_ubuntu-64.zip"
+          for z in common-cli.zip web-cli.zip cert-enc.zip sdb.zip; do
+            unzip -qo "$z" -d "$RUNNER_TEMP/unpack"
+          done
+          cp -a "$RUNNER_TEMP/unpack/data/"* "$TIZEN_DIR/"
+          chmod +x "$TIZEN_DIR/tools/ide/bin/tizen" "$TIZEN_DIR/tools/sdb"
+          cat > "$TIZEN_DIR/sdk.info" <<EOF
+          TIZEN_SDK_INSTALLED_PATH=$TIZEN_DIR
+          TIZEN_SDK_DATA_PATH=$DATA_DIR
+          EOF
+          echo "$TIZEN_DIR/tools/ide/bin" >> "$GITHUB_PATH"
+          echo "$TIZEN_DIR/tools" >> "$GITHUB_PATH"
+          echo "TIZEN_DATA_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+          "$TIZEN_DIR/tools/ide/bin/tizen" version
+
+      - name: Configure Samsung TV Signing Profile
+        id: cert
+        env:
+          AUTHOR_B64: ${{ secrets.TIZEN_AUTHOR_P12_BASE64 }}
+          DIST_B64: ${{ secrets.TIZEN_DISTRIBUTOR_P12_BASE64 }}
+          PASS_ENC: ${{ secrets.TIZEN_CERT_PASSWORD_ENC }}
+          PASS_PLAIN: ${{ secrets.TIZEN_CERT_PASSWORD }}
+        run: |
+          CERT_DIR="$RUNNER_TEMP/certs"
+          PROFILES_XML="$TIZEN_DATA_DIR/profile/profiles.xml"
+          mkdir -p "$CERT_DIR" "$(dirname "$PROFILES_XML")"
+
+          if [ -n "$AUTHOR_B64" ] && [ -n "$DIST_B64" ] && { [ -n "$PASS_ENC" ] || [ -n "$PASS_PLAIN" ]; }; then
+            echo "$AUTHOR_B64" | base64 -d > "$CERT_DIR/author.p12"
+            echo "$DIST_B64" | base64 -d > "$CERT_DIR/distributor.p12"
+
+            if [ -n "$PASS_ENC" ]; then
+              ENC_PWD="$PASS_ENC"
+            else
+              # Encriptar contraseña en formato Tizen profiles.xml (3DES/ECB/PKCS5 + Base64)
+              ENC_PWD=$(printf '%s' "$PASS_PLAIN" | openssl enc -des-ede3-ecb -K "$(printf 'KYANINYLhijklmnopqrstuvw' | xxd -p -c 256)" -base64 -A -provider legacy -provider default 2>/dev/null || \
+                        printf '%s' "$PASS_PLAIN" | openssl enc -des-ede3-ecb -K "$(printf 'KYANINYLhijklmnopqrstuvw' | xxd -p -c 256)" -base64 -A)
+            fi
+
+            cat > "$PROFILES_XML" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <profiles active="KinoTV" version="3.1">
+            <profile name="KinoTV">
+              <profileitem ca="" distributor="0" key="$CERT_DIR/author.p12" password="$ENC_PWD" rootca=""/>
+              <profileitem ca="" distributor="1" key="$CERT_DIR/distributor.p12" password="$ENC_PWD" rootca=""/>
+              <profileitem ca="" distributor="2" key="" password="" rootca=""/>
+            </profile>
+          </profiles>
+          EOF
+            tizen cli-config -g "default.profiles.path=$PROFILES_XML"
+            tizen cli-config -g "profiles.path=$PROFILES_XML" || true
+            echo "signed_mode=samsung" >> "$GITHUB_OUTPUT"
+            echo "Samsung TV certificate profile 'KinoTV' configured successfully."
+          else
+            echo "::warning::Secrets TIZEN_AUTHOR_P12_BASE64 / TIZEN_DISTRIBUTOR_P12_BASE64 / TIZEN_CERT_PASSWORD no configurados. Generando certificado genérico Tizen (NO instalable en Samsung TV física hasta configurar los secrets)."
+            tizen certificate -a KinoDev -p kino1234 -f author_dev
+            tizen security-profiles add -n KinoTV -a "$TIZEN_DATA_DIR/keystore/author/author_dev.p12" -p kino1234 --active
+            echo "signed_mode=generic" >> "$GITHUB_OUTPUT"
+          fi
+          tizen security-profiles list
+
+      - name: Prepare staging directory & inject TMDB API Key
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          STAGE="$RUNNER_TEMP/stage/KinoTV"
+          mkdir -p "$STAGE"
+          cp -a tizen/. "$STAGE/"
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'stage' / 'KinoTV' / 'js' / 'config.js'
+          txt = p.read_text(encoding='utf-8')
+          key = os.environ.get('TMDB_API_KEY', '').strip()
+          p.write_text(txt.replace('__TMDB_API_KEY__', key), encoding='utf-8')
+          print("Injected TMDB_API_KEY:", bool(key))
+          PY
+
+      - name: Package & Sign KinoTV.wgt
+        run: |
+          OUT_DIR="$RUNNER_TEMP/out"
+          mkdir -p "$OUT_DIR" output_tizen
+          if ! tizen package -t wgt -s KinoTV -o "$OUT_DIR" -- "$RUNNER_TEMP/stage/KinoTV"; then
+            echo "=== Tizen CLI log ==="
+            cat "$TIZEN_DATA_DIR/cli/logs/cli.log" 2>/dev/null || true
+            exit 1
+          fi
+          WGT=$(find "$OUT_DIR" -name "*.wgt" | head -n 1)
+          if [ -z "$WGT" ] || [ ! -f "$WGT" ]; then
+            echo "::error::No se generó ningún archivo .wgt"
+            exit 1
+          fi
+          cp "$WGT" output_tizen/KinoTV.wgt
+          echo "=== Verificando firmas dentro de KinoTV.wgt ==="
+          unzip -l output_tizen/KinoTV.wgt | grep -E "signature|config\.xml|service/index\.js"
+          if ! unzip -l output_tizen/KinoTV.wgt | grep -q "author-signature.xml"; then
+            echo "::error::El paquete .wgt no contiene author-signature.xml"
+            exit 1
+          fi
+          if ! unzip -l output_tizen/KinoTV.wgt | grep -q "signature1.xml"; then
+            echo "::error::El paquete .wgt no contiene signature1.xml"
+            exit 1
+          fi
+          ls -lh output_tizen/KinoTV.wgt
+
+      - name: Upload KinoTV.wgt Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kino-tizen-wgt
+          path: output_tizen/KinoTV.wgt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (solo en tags v* o tv-*)
+        if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'tv-'))
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Kino ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          files: |
+            output_tizen/KinoTV.wgt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

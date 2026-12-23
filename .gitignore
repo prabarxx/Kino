@@ -10,6 +10,8 @@
 .cxx
 *.apk
 *.aab
+*.wgt
 *.jks
 *.keystore
 /output_apks
+/output_tizen

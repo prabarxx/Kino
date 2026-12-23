@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1920, height=1080, initial-scale=1.0, user-scalable=no" />
+  <title>Kino TV</title>
+  <link rel="stylesheet" href="css/app.css" />
+  <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+  <!-- Hardware AVPlay Video Plane (Samsung Tizen TV) -->
+  <object id="av-player" type="application/avplayer"></object>
+  <!-- HTML5 Fallback Video Element (Desktop preview / fallback) -->
+  <video id="html5-player" playsinline></video>
+
+  <!-- Main Application Shell -->
+  <div id="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <img src="assets/logo.png" alt="Kino" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">Kino</span>
+          <span class="brand-sub">LATINO · TV</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button class="nav-item focusable active" data-nav="home" data-group="sidebar">
+          <span class="nav-icon">&#9750;</span>
+          <span class="nav-label">Inicio</span>
+        </button>
+        <button class="nav-item focusable" data-nav="movies" data-group="sidebar">
+          <span class="nav-icon">&#127916;</span>
+          <span class="nav-label">Películas</span>
+        </button>
+        <button class="nav-item focusable" data-nav="series" data-group="sidebar">
+          <span class="nav-icon">&#128250;</span>
+          <span class="nav-label">Series</span>
+        </button>
+        <button class="nav-item focusable" data-nav="search" data-group="sidebar">
+          <span class="nav-icon">&#128269;</span>
+          <span class="nav-label">Buscar</span>
+        </button>
+        <button class="nav-item focusable" data-nav="watchlist" data-group="sidebar">
+          <span class="nav-icon">&#9829;</span>
+          <span class="nav-label">Mi Lista</span>
+        </button>
+        <button class="nav-item focusable" data-nav="settings" data-group="sidebar">
+          <span class="nav-icon">&#9881;</span>
+          <span class="nav-label">Ajustes</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="service-pill" class="service-pill pending">
+          <span class="service-dot"></span>
+          <span class="service-label">Conectando...</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Dynamic Content Viewport -->
+    <main id="main-viewport" class="main-viewport">
+      <div id="view-root" class="view-root"></div>
+    </main>
+  </div>
+
+  <!-- Fullscreen Video Player Overlay (OSD) -->
+  <div id="player-overlay" class="player-overlay hidden">
+    <div id="player-loading" class="player-loading hidden">
+      <div class="spinner"></div>
+      <div id="player-loading-title" class="player-loading-title">Cargando...</div>
+      <div id="player-loading-sub" class="player-loading-sub">Buscando servidores en Español Latino...</div>
+    </div>
+
+    <div id="player-error" class="player-error hidden">
+      <div class="player-error-card">
+        <div class="player-error-icon">!</div>
+        <h2 id="player-error-title">No se pudo reproducir</h2>
+        <p id="player-error-msg"></p>
+        <div class="player-error-actions">
+          <button id="btn-error-retry" class="btn-primary focusable" data-group="player-error">Reintentar</button>
+          <button id="btn-error-servers" class="btn-secondary focusable" data-group="player-error">Elegir servidor</button>
+          <button id="btn-error-close" class="btn-secondary focusable" data-group="player-error">Volver</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="player-osd" class="player-osd">
+      <div class="osd-top">
+        <div class="osd-title-block">
+          <div id="osd-title" class="osd-title"></div>
+          <div id="osd-subtitle" class="osd-subtitle"></div>
+        </div>
+        <div class="osd-badges">
+          <span id="osd-provider-badge" class="osd-badge accent">Latino</span>
+          <span id="osd-quality-badge" class="osd-badge">HD</span>
+          <span id="osd-audio-badge" class="osd-badge">Audio: ES</span>
+        </div>
+      </div>
+
+      <div id="osd-seek-toast" class="osd-seek-toast hidden"></div>
+
+      <div class="osd-bottom">
+        <div class="osd-progress-row">
+          <span id="osd-time-cur" class="osd-time">00:00</span>
+          <div class="osd-progress-track">
+            <div id="osd-progress-buf" class="osd-progress-buf"></div>
+            <div id="osd-progress-fill" class="osd-progress-fill"></div>
+            <div id="osd-progress-thumb" class="osd-progress-thumb"></div>
+          </div>
+          <span id="osd-time-dur" class="osd-time">00:00</span>
+        </div>
+
+        <div class="osd-controls" id="osd-controls">
+          <button id="btn-osd-play" class="osd-btn primary focusable" data-group="osd">&#9646;&#9646; Pausar</button>
+          <button id="btn-osd-rw" class="osd-btn focusable" data-group="osd">&#8634; -10s</button>
+          <button id="btn-osd-ff" class="osd-btn focusable" data-group="osd">+10s &#8635;</button>
+          <button id="btn-osd-skip" class="osd-btn focusable" data-group="osd">+85s Intro</button>
+          <button id="btn-osd-servers" class="osd-btn focusable" data-group="osd">&#9889; Servidores</button>
+          <button id="btn-osd-audio" class="osd-btn focusable" data-group="osd">&#128266; Audio</button>
+          <button id="btn-osd-aspect" class="osd-btn focusable" data-group="osd">&#9974; Ajustar</button>
+          <button id="btn-osd-episodes" class="osd-btn focusable hidden" data-group="osd">&#9776; Episodios</button>
+          <button id="btn-osd-next" class="osd-btn focusable hidden" data-group="osd">&#9197; Siguiente</button>
+        </div>
+
+        <div class="osd-hints">
+          <span>&#9664; &#9654; Adelantar / Retroceder</span>
+          <span>OK Pausar / Mostrar controles</span>
+          <span>VOLVER Salir</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Auto Next Episode Banner -->
+    <div id="auto-next-banner" class="auto-next-banner hidden">
+      <div class="auto-next-info">
+        <span class="auto-next-label">Siguiente episodio en <strong id="auto-next-sec">10</strong>s</span>
+        <span id="auto-next-title" class="auto-next-title"></span>
+      </div>
+      <div class="auto-next-actions">
+        <button id="btn-auto-next-now" class="btn-primary focusable" data-group="auto-next">Reproducir ahora</button>
+        <button id="btn-auto-next-cancel" class="btn-secondary focusable" data-group="auto-next">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Container (Servers, Audio Tracks, Episodes, API Key) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-box" class="modal-box">
+      <div class="modal-header">
+        <h2 id="modal-title" class="modal-title"></h2>
+        <span class="modal-hint">VOLVER para cerrar</span>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/tmdb.js"></script>
+  <script src="js/nav.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
