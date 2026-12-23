@@ -26,6 +26,26 @@ var httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 24, rejectUnauth
 
 var server = null;
 var startedAt = Date.now();
+var lastErrors = [];
+
+function recordError(tag, err) {
+  var msg = '[' + tag + '] ' + (err && err.stack ? err.stack : String(err));
+  lastErrors.push({ at: Date.now(), msg: msg.slice(0, 400) });
+  if (lastErrors.length > 20) lastErrors.shift();
+  try { console.error(msg); } catch (e) {}
+}
+
+process.on('uncaughtException', function (err) {
+  recordError('uncaughtException', err);
+});
+
+function toBuffer(val, enc) {
+  if (Buffer.isBuffer(val)) return val;
+  if (typeof Buffer.from === 'function') {
+    try { return enc ? Buffer.from(val, enc) : Buffer.from(val); } catch (e) {}
+  }
+  return enc ? new Buffer(val, enc) : new Buffer(val);
+}
 
 /* ============================================================================
  * TTL Cache simple
@@ -78,7 +98,7 @@ var proxySessions = new TtlCache(4 * 60 * 60 * 1000, 64);
  * Utilidades Base64URL, HTTP y HTML
  * ========================================================================== */
 function b64UrlEncode(str) {
-  return Buffer.from(str, 'utf8')
+  return toBuffer(String(str || ''), 'utf8')
     .toString('base64')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
@@ -88,7 +108,7 @@ function b64UrlEncode(str) {
 function b64UrlDecode(str) {
   var s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
   while (s.length % 4 !== 0) s += '=';
-  return Buffer.from(s, 'base64').toString('utf8');
+  return toBuffer(s, 'base64').toString('utf8');
 }
 
 function padBase64(input) {
@@ -151,7 +171,7 @@ function httpRequest(opts, callback) {
 
   var bodyBuf = null;
   if (opts.body !== undefined && opts.body !== null) {
-    bodyBuf = Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(String(opts.body), 'utf8');
+    bodyBuf = Buffer.isBuffer(opts.body) ? opts.body : toBuffer(String(opts.body), 'utf8');
     headers['Content-Length'] = String(bodyBuf.length);
   }
 
@@ -196,6 +216,7 @@ function httpRequest(opts, callback) {
     };
     if (isHttps) {
       reqOpts.rejectUnauthorized = false;
+      reqOpts.servername = parsed.hostname;
     }
 
     var req = lib.request(reqOpts, function (res) {
@@ -1005,12 +1026,12 @@ function decodeVoePayload(encoded) {
       else rot13 += encoded.charAt(i);
     }
     var cleaned = rot13.replace(/(@\$|\^\^|~@|%\?|\*~|!!|#&)/g, '');
-    var step1 = Buffer.from(padBase64(cleaned), 'base64');
+    var step1 = toBuffer(padBase64(cleaned), 'base64');
     var rev = '';
     for (var j = step1.length - 1; j >= 0; j--) {
       rev += String.fromCharCode((step1[j] - 3) & 0xFF);
     }
-    return Buffer.from(padBase64(rev), 'base64').toString('utf8');
+    return toBuffer(padBase64(rev), 'base64').toString('utf8');
   } catch (e) {
     return null;
   }
@@ -1049,7 +1070,7 @@ function extractVoe(candidate, cb) {
         if (/^https?:\/\//i.test(leg[1])) streamUrl = leg[1];
         else {
           try {
-            var d2 = Buffer.from(padBase64(leg[1]), 'base64').toString('utf8');
+            var d2 = toBuffer(padBase64(leg[1]), 'base64').toString('utf8');
             if (/^https?:\/\//i.test(d2)) streamUrl = d2;
           } catch (e) {}
         }
@@ -1497,7 +1518,10 @@ function pipeUpstreamMedia(targetUrl, sessionHeaders, clientReq, clientRes, redi
     headers: reqHeaders,
     agent: isHttps ? httpsAgent : httpAgent
   };
-  if (isHttps) reqOpts.rejectUnauthorized = false;
+  if (isHttps) {
+    reqOpts.rejectUnauthorized = false;
+    reqOpts.servername = parsed.hostname;
+  }
 
   var upReq = lib.request(reqOpts, function (upRes) {
     var status = upRes.statusCode || 502;
@@ -1598,7 +1622,8 @@ function handleRequest(req, res) {
     return sendJson(res, 200, {
       ok: true,
       node: process.version,
-      uptimeMs: Date.now() - startedAt
+      uptimeMs: Date.now() - startedAt,
+      errors: lastErrors.slice(-5)
     });
   }
 
@@ -1733,7 +1758,16 @@ function handleRequest(req, res) {
 
 function startServer() {
   if (server) return;
-  server = http.createServer(handleRequest);
+  server = http.createServer(function (req, res) {
+    try {
+      handleRequest(req, res);
+    } catch (err) {
+      recordError('handleRequest', err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: String(err && err.message ? err.message : err) });
+      }
+    }
+  });
   server.on('error', function (err) {
     console.error('[KinoService] Server error:', err.message);
   });
